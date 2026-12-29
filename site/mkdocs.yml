@@ -1,6 +1,9 @@
 site_name: clush
 site_description: 面向 Linux 终端的代理管理工具
-site_url: !ENV [MKDOCS_SITE_URL, "https://example.github.io/clush/"]
+site_url: !ENV [MKDOCS_SITE_URL, "https://modestwang.cn/clush/"]
+repo_url: https://github.com/WangWindow/clush
+repo_name: WangWindow/clush
+edit_uri: edit/main/docs/
 docs_dir: ../docs
 site_dir: dist
 

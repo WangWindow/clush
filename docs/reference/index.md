@@ -2,6 +2,8 @@
 
 本部分记录 `clush` 的内核查找、配置文件、数据目录和与 Clash Verge Rev 的使用差异。
 
+项目仓库：[WangWindow/clush](https://github.com/WangWindow/clush) · 在线文档：<https://modestwang.cn/clush/>
+
 | 页面 | 内容 |
 | --- | --- |
 | [mihomo 内核](mihomo.md) | 内核查找顺序、运行配置会覆盖哪些订阅字段、规则覆写与 TUN 说明 |

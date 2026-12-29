@@ -2,6 +2,8 @@
 
 面向 **Linux 终端** 的代理管理工具。单个 musl 静态可执行文件 `clush`，自带命令行与终端界面，**只使用 mihomo 内核**。
 
+[GitHub 仓库](https://github.com/WangWindow/clush) · [Releases](https://github.com/WangWindow/clush/releases) · [在线文档](https://modestwang.cn/clush/)
+
 <div class="hero-badges" markdown>
 ![版本](https://img.shields.io/badge/version-0.1.0-0891b2)
 ![内核](https://img.shields.io/badge/kernel-mihomo-0e7490)

@@ -1,6 +1,6 @@
 # 配置参考
 
-配置文件为数据目录下的 `config.toml`，首次运行自动生成并校验。带注释示例见仓库根目录 `config.example.toml`（发布包内同样包含该文件）。
+配置文件为数据目录下的 `config.toml`，首次运行自动生成并校验。带注释示例见仓库根目录 [`config.example.toml`](https://github.com/WangWindow/clush/blob/main/config.example.toml)（发布包内同样包含该文件）。
 
 ## `[core]`
 

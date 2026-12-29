@@ -2,9 +2,12 @@
 
 面向 Linux 终端的代理管理工具。
 
+- GitHub 仓库：<https://github.com/WangWindow/clush>
+- 在线文档：<https://modestwang.cn/clush/>（源文件见 [docs/index.md](docs/index.md)）
+
 ## 快速开始
 
-从 GitHub Releases 下载发布包（内含静态 `clush`、`mihomo`）：
+从 [GitHub Releases](https://github.com/WangWindow/clush/releases) 下载发布包（内含静态 `clush`、`mihomo`）：
 
 ```bash
 tar xzf clush-linux-x86_64.tar.gz && cd clush-linux-x86_64

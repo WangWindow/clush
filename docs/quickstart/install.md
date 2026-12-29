@@ -2,7 +2,7 @@
 
 ## 发布包
 
-从 Releases 下载对应架构的压缩包（如 `clush-linux-x86_64.tar.gz`），校验并解压：
+从 [GitHub Releases](https://github.com/WangWindow/clush/releases) 下载对应架构的压缩包（如 `clush-linux-x86_64.tar.gz`），校验并解压：
 
 ```bash
 sha256sum -c clush-linux-x86_64.tar.gz.sha256

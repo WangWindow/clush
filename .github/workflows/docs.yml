@@ -36,16 +36,6 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r site/requirements.txt
 
-      - name: Compute site URL
-        run: |
-          owner="${{ github.repository_owner }}"
-          repo="${{ github.event.repository.name }}"
-          if [ "$repo" = "${owner}.github.io" ]; then
-            echo "MKDOCS_SITE_URL=https://${owner}.github.io/" >> "$GITHUB_ENV"
-          else
-            echo "MKDOCS_SITE_URL=https://${owner}.github.io/${repo}/" >> "$GITHUB_ENV"
-          fi
-
       - name: Build documentation site
         run: mkdocs build --strict --config-file site/mkdocs.yml
 

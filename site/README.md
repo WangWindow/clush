@@ -2,6 +2,9 @@
 
 Documentation sources live in [`../docs`](../docs/index.md). This directory contains the **MkDocs Material** configuration that renders them as a static documentation site for GitHub Pages.
 
+- Repository: <https://github.com/WangWindow/clush>
+- Published docs: <https://modestwang.cn/clush/>
+
 ```text
 site/
 ├── mkdocs.yml          MkDocs config
@@ -25,10 +28,10 @@ mkdocs build --strict -f site/mkdocs.yml
 # output: site/dist
 ```
 
-Set `MKDOCS_SITE_URL` when building for a project GitHub Pages site, for example:
+The site URL defaults to `https://modestwang.cn/clush/` (custom domain for this repository). Override it explicitly when needed:
 
 ```bash
-MKDOCS_SITE_URL="https://<owner>.github.io/<repo>/" mkdocs build --strict -f site/mkdocs.yml
+MKDOCS_SITE_URL="https://modestwang.cn/clush/" mkdocs build --strict -f site/mkdocs.yml
 ```
 
 ## GitHub Pages
