@@ -1,0 +1,10 @@
+/target
+/dist
+*.swp
+.DS_Store
+
+# docs site build artifacts
+/site/dist/
+/site/.cache/
+/site/node_modules/
+/.venv/

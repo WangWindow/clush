@@ -1,0 +1,90 @@
+site_name: clush
+site_description: 面向 Linux 终端的代理管理工具
+site_url: !ENV [MKDOCS_SITE_URL, "https://example.github.io/clush/"]
+docs_dir: ../docs
+site_dir: dist
+
+theme:
+  name: material
+  language: zh
+  font: false
+  features:
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - content.code.copy
+    - search.suggest
+    - search.highlight
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: teal
+      accent: cyan
+      toggle:
+        icon: material/brightness-7
+        name: 切换深色模式
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: teal
+      accent: cyan
+      toggle:
+        icon: material/brightness-4
+        name: 切换浅色模式
+  icon:
+    logo: material/console
+    repo: fontawesome/brands/github
+
+nav:
+  - 首页: index.md
+  - 快速开始:
+      - 总览: quickstart/index.md
+      - 安装: quickstart/install.md
+      - 运行: quickstart/run.md
+      - 后台运行与 systemd: quickstart/background.md
+      - 下一步: quickstart/next-step.md
+  - 命令行:
+      - 总览: cli/index.md
+      - 核心与系统命令: cli/command.md
+      - 订阅/节点/规则/Geo: cli/sub.md
+  - TUI:
+      - 总览: tui/index.md
+      - 界面与浮层: tui/pages.md
+      - 快捷键与鼠标: tui/shortcuts.md
+  - 参考:
+      - 总览: reference/index.md
+      - mihomo 内核: reference/mihomo.md
+      - Clash Verge Rev 对照: reference/clash-verge-rev.md
+      - 配置参考: reference/configuration.md
+      - 数据目录与安全: reference/data-layout.md
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      toc_depth: 3
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+
+plugins:
+  - search:
+      lang:
+        - zh
+        - en
+
+extra_css:
+  - stylesheets/extra.css
+
+extra:
+  generator: false
+
+copyright: MIT License · WangWindow

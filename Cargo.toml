@@ -1,0 +1,39 @@
+[package]
+name = "clush"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Proxy manager for the Linux terminal"
+license = "MIT"
+default-run = "clush"
+
+[lib]
+name = "clush"
+path = "src/lib.rs"
+
+[[bin]]
+name = "clush"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4.6", features = ["derive", "env", "wrap_help"] }
+libc = "0.2"
+percent-encoding = "2.3"
+ratatui = "0.30"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+toml = "0.8"
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "json"] }
+unicode-width = "0.2"
+url = "2.5"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,58 @@
+# clush example configuration.
+# Copy to ~/.config/clush/config.toml (or pass --home DIR).
+# Every field is validated when clush reads the file; a missing secret is
+# generated automatically with 48 random hex characters.
+
+version = 1
+
+[core]
+# Optional explicit mihomo binary. Relative paths resolve against the data directory.
+# Default search order: --core / CLUSH_CORE, then this path, then a sibling
+# `mihomo` next to clush, then `mihomo` on PATH. Only mihomo is supported.
+# path = "/usr/local/bin/mihomo"
+log_level = "info"                  # debug | info | warning | error | silent
+startup_timeout_secs = 12           # seconds to wait for the REST API after launch
+stop_timeout_secs = 8               # SIGTERM grace period before SIGKILL
+user_agent = "clash.meta"           # User-Agent for subscription and geo downloads
+
+[proxy]
+mixed_port = 7890                   # HTTP + SOCKS5 mixed inbound (must be non-zero)
+allow_lan = false                   # allow other machines to use the proxy
+bind_address = "127.0.0.1"          # use "0.0.0.0" or "*" to listen on all interfaces
+mode = "rule"                       # rule | global | direct
+controller = "127.0.0.1:9090"       # external controller; must differ from mixed_port
+secret = ""                         # empty -> generated on first load; keep private
+
+[test]
+url = "https://www.gstatic.com/generate_204"
+timeout_ms = 5000                   # 100..60000
+concurrency = 8                     # 1..64
+
+[tun]
+enable = false
+stack = "mixed"                     # mixed | system | gvisor | mips
+device = ""                         # empty -> mihomo default interface name
+auto_route = true
+auto_detect_interface = true
+strict_route = false
+mtu = 9000                          # 576..65535
+dns_hijack = ["any:53", "tcp://any:53"]
+
+[system_proxy]
+enable = false                      # desired state; effective only while the core runs
+backend = "env"                     # env (headless shells) | gsettings (GNOME) | auto
+no_proxy = [
+  "localhost",
+  "127.0.0.1",
+  "::1",
+  "10.0.0.0/8",
+  "172.16.0.0/12",
+  "192.168.0.0/16",
+  "169.254.0.0/16",
+]
+
+[geo]
+geoip_url = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"
+geosite_url = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
+mmdb_url = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb"
+asn_url = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb"
