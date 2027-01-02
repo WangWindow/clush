@@ -11,7 +11,20 @@ fn subscription_item(
     let active = app.subs.active.as_deref() == Some(sub.id.as_str());
     let marker = if active { "●" } else { "○" };
     let marker_style = if active { ok_style() } else { muted() };
-    let head_w = 3 + UnicodeWidthStr::width(sub.name.as_str()) + 2 + 2 + sub.id.len() + 2 + 16 + 2;
+    let auto = if app.subs_overlay {
+        format!("Auto {}  ", sub.auto_update)
+    } else {
+        String::new()
+    };
+    let head_w = 3
+        + UnicodeWidthStr::width(sub.name.as_str())
+        + 2
+        + 2
+        + sub.id.len()
+        + 2
+        + 16
+        + 2
+        + auto.len();
     let url_budget = inner_width.saturating_sub(head_w);
     let url_text = if url_budget >= 8 {
         fit_display(&sub.url, url_budget)
@@ -27,6 +40,14 @@ fn subscription_item(
             } else {
                 Modifier::empty()
             }),
+        ),
+        Span::styled(
+            auto,
+            if sub.auto_update.enabled {
+                ok_style()
+            } else {
+                muted()
+            },
         ),
         Span::styled(format!("[{}]  ", sub.id), muted()),
         Span::styled(

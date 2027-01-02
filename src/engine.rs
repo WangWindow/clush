@@ -15,8 +15,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
 
 use crate::api::{ApiClient, ConfigsView, DelayOutcome, VersionInfo};
+use crate::auto_update::AutoUpdate;
 use crate::config::{AppConfig, Paths, ProxyMode, default_home, ensure_home, split_host_port};
-use crate::converter::normalize_subscription;
+use crate::converter::normalize_bytes;
 use crate::core::{
     self, CoreState, load_state, log_tail_text, make_state, remove_state, resolve_core, rotate_log,
     save_state, spawn_detached, spawn_foreground, state_matches_process, terminate_core,
@@ -26,12 +27,12 @@ use crate::geo::{
     GeoEntry, GeoFile, GeoMeta, GeoTarget, all_geo_files, files_for, geo_path, validate_geo_payload,
 };
 use crate::http::{fetch_bytes, install_crypto_provider};
-use crate::merge::{RuntimeSummary, build_runtime};
+use crate::merge::{RuntimePlan, RuntimeSummary, prepare_runtime};
 use crate::node_overrides::{NodeOverrides, normalize_mask_list};
 use crate::overrides::{OverrideMode, Overrides, validate_rule};
 use crate::subscriptions::{
     MAX_SUBSCRIPTION_BYTES, SnapshotInfo, Subscription, SubscriptionsFile, derive_name,
-    load_snapshot, parse_snapshot_bytes, validate_subscription_url,
+    load_snapshot, parse_snapshot_bytes, snapshot_matches, validate_subscription_url,
 };
 use crate::system_proxy::{self, ShellKind, SystemProxyStatus};
 use crate::util::{HomeLock, atomic_write, atomic_write_str, now_unix, validate_display_name};
@@ -295,6 +296,7 @@ fn remove_if_present(path: &Path) -> Result<()> {
 pub struct Engine {
     pub paths: Paths,
     core_override: Option<PathBuf>,
+    worker_program: Option<PathBuf>,
 }
 
 impl Engine {
@@ -310,7 +312,14 @@ impl Engine {
         Ok(Self {
             paths,
             core_override,
+            worker_program: None,
         })
+    }
+
+    /// Allow the CLI and TUI to launch a detached updater using the clush binary.
+    pub fn with_auto_update_worker(mut self, program: impl Into<PathBuf>) -> Self {
+        self.worker_program = Some(program.into());
+        self
     }
 
     /// Open the default data directory (`$CLUSH_HOME` or XDG config).
@@ -400,6 +409,15 @@ impl Engine {
         meta: &SubscriptionsFile,
         overrides: &Overrides,
     ) -> Result<(String, RuntimeSummary)> {
+        self.prepare_plan(cfg, meta, overrides)?.render()
+    }
+
+    fn prepare_plan(
+        &self,
+        cfg: &AppConfig,
+        meta: &SubscriptionsFile,
+        overrides: &Overrides,
+    ) -> Result<RuntimePlan> {
         let active_id = meta.active.as_deref().ok_or_else(|| {
             anyhow!("no active subscription; add one with `clush sub add --name <NAME> <URL>`")
         })?;
@@ -411,7 +429,7 @@ impl Engine {
         let snapshot_path = self.paths.snapshot(&sub.id);
         let (base, _) = load_snapshot(&snapshot_path)?;
         let node_ov = NodeOverrides::load(&self.paths)?;
-        self.plan_runtime_with_masks(cfg, overrides, sub, &base, node_ov.masks_for(&sub.id))
+        self.plan_runtime_with_masks(cfg, overrides, sub, base, node_ov.masks_for(&sub.id))
     }
 
     fn plan_runtime_with_masks(
@@ -419,12 +437,12 @@ impl Engine {
         cfg: &AppConfig,
         overrides: &Overrides,
         sub: &Subscription,
-        base: &serde_yaml::Value,
+        base: serde_yaml::Value,
         masks: &[String],
-    ) -> Result<(String, RuntimeSummary)> {
-        let (yaml, mut summary) = build_runtime(cfg, &sub.name, base, overrides, masks)?;
-        summary.subscription = sub.id.clone();
-        Ok((yaml, summary))
+    ) -> Result<RuntimePlan> {
+        let mut plan = prepare_runtime(cfg, &sub.name, base, overrides, masks)?;
+        plan.summary.subscription = sub.id.clone();
+        Ok(plan)
     }
 
     /// Build a runtime plan from in-memory snapshot bytes (used before the
@@ -438,7 +456,8 @@ impl Engine {
         masks: &[String],
     ) -> Result<(String, RuntimeSummary)> {
         let (base, _) = parse_snapshot_bytes(bytes)?;
-        self.plan_runtime_with_masks(cfg, overrides, sub, &base, masks)
+        self.plan_runtime_with_masks(cfg, overrides, sub, base, masks)?
+            .render()
     }
 
     /// Plan using the current files on disk.
@@ -650,6 +669,7 @@ impl Engine {
             } else {
                 st
             };
+            self.start_auto_updates_locked(&mut warnings);
             return Ok(StartOutcome {
                 already_running: true,
                 state: live,
@@ -708,6 +728,7 @@ impl Engine {
             return Err(e.context("saving core state failed; the newly started core was stopped"));
         }
         let system_proxy = self.apply_startup_system_proxy(cfg, &mut warnings);
+        self.start_auto_updates_locked(&mut warnings);
         Ok(StartOutcome {
             already_running: false,
             state,
@@ -830,6 +851,7 @@ impl Engine {
                 return Err(e.context("saving core state failed; foreground core was stopped"));
             }
             let _ = self.apply_startup_system_proxy(&cfg, &mut warnings);
+            self.start_auto_updates_locked(&mut warnings);
             eprintln!(
                 "clush: core ready (pid {pid}, mihomo {}), press Ctrl-C to stop",
                 version.version
@@ -848,7 +870,7 @@ impl Engine {
                 // SAFETY: our unreaped child still owns this PID.
                 unsafe { libc::kill(pid, libc::SIGTERM) };
             }
-            thread::sleep(Duration::from_millis(80));
+            thread::sleep(Duration::from_millis(250));
         };
 
         let _lock = self.lock()?;
@@ -977,15 +999,10 @@ impl Engine {
         };
 
         let runtime_present = self.paths.runtime_config().is_file();
-        let (runtime_summary, runtime_error) = match self.plan_runtime(cfg, meta_file, ov) {
-            Ok((_, summary)) => (Some(summary), None),
-            Err(e) => {
-                if meta_file.active().is_some() {
-                    (None, Some(e.to_string()))
-                } else {
-                    (None, None)
-                }
-            }
+        let (runtime_summary, runtime_error) = match self.prepare_plan(cfg, meta_file, ov) {
+            Ok(plan) => (Some(plan.summary), None),
+            Err(e) if meta_file.active().is_some() => (None, Some(e.to_string())),
+            Err(_) => (None, None),
         };
 
         Ok(StatusInfo {
@@ -1209,6 +1226,34 @@ impl Engine {
     // Subscriptions
     // -----------------------------------------------------------------------
 
+    fn launch_updater_locked(&self) -> Result<()> {
+        if let Some(program) = &self.worker_program
+            && let Some(_reservation) = crate::auto_update::try_lock_worker(&self.paths)?
+        {
+            core::spawn_detached_command(
+                program,
+                &[
+                    "--home".as_ref(),
+                    self.paths.home.as_os_str(),
+                    "auto-update-worker".as_ref(),
+                ],
+                &self.paths,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn start_auto_updates_locked(&self, warnings: &mut Vec<String>) {
+        if let Ok(meta) = self.subscriptions()
+            && meta.subscriptions.iter().any(|s| s.auto_update.enabled)
+            && let Err(err) = self.launch_updater_locked()
+        {
+            warnings.push(format!(
+                "could not start subscription auto-updates: {err:#}"
+            ));
+        }
+    }
+
     fn fetch_snapshot(&self, cfg: &AppConfig, url: &str) -> Result<Vec<u8>> {
         validate_subscription_url(url)?;
         let bytes = fetch_bytes(
@@ -1219,7 +1264,7 @@ impl Engine {
         )?;
         // Accept Clash/mihomo YAML as well as base64/URI-list subscriptions,
         // normalising everything to a Clash YAML snapshot before storing it.
-        let normalized = normalize_subscription(&bytes)?;
+        let normalized = normalize_bytes(bytes.into())?;
         Ok(normalized.yaml)
     }
 
@@ -1239,6 +1284,17 @@ impl Engine {
         name: Option<&str>,
         url: &str,
         use_now: bool,
+    ) -> Result<Subscription> {
+        self.add_subscription_with_auto_update(name, url, use_now, AutoUpdate::default())
+    }
+
+    /// Save the schedule and first snapshot together, after a successful download.
+    pub fn add_subscription_with_auto_update(
+        &self,
+        name: Option<&str>,
+        url: &str,
+        use_now: bool,
+        auto_update: AutoUpdate,
     ) -> Result<Subscription> {
         let url = validate_subscription_url(url)?;
         let explicit_name = match name {
@@ -1269,6 +1325,7 @@ impl Engine {
             url: url.clone(),
             created_at: now,
             updated_at: now,
+            auto_update,
         };
         let make_active = use_now || meta.active.is_none();
         let mut new_meta = meta;
@@ -1284,6 +1341,9 @@ impl Engine {
             None
         };
         let snapshot = self.paths.snapshot(&sub.id);
+        if auto_update.enabled && self.live_core_state().is_some() {
+            self.launch_updater_locked()?;
+        }
         self.commit_change_locked(
             "adding the subscription",
             &[snapshot.clone(), self.paths.subscriptions_meta()],
@@ -1297,17 +1357,20 @@ impl Engine {
     }
 
     pub fn update_subscription(&self, query: &str) -> Result<Subscription> {
-        let target = {
-            let meta = self.subscriptions()?;
-            meta.resolve(query)?.clone()
-        };
+        let meta = self.subscriptions()?;
+        self.refresh_subscription(meta.resolve(query)?, None)
+    }
+
+    pub(crate) fn refresh_subscription(
+        &self,
+        target: &Subscription,
+        scheduled_core: Option<&CoreState>,
+    ) -> Result<Subscription> {
         let cfg = self.config()?;
         let bytes = self.fetch_snapshot(&cfg, &target.url)?;
 
         let _lock = self.lock()?;
-        let cfg = self.config()?;
         let meta = self.subscriptions()?;
-        let ov = self.overrides()?;
         // Re-resolve under the lock in case the subscription was removed.
         let idx = meta
             .subscriptions
@@ -1320,14 +1383,31 @@ impl Engine {
                 target.name
             );
         }
+        // The network request runs outside the lock. Discard stale results
+        // after a stop, restart, manual update or schedule change.
+        if let Some(core) = scheduled_core
+            && (meta.subscriptions[idx].updated_at != target.updated_at
+                || meta.subscriptions[idx].auto_update != target.auto_update
+                || !self.live_core_state().is_some_and(|live| {
+                    live.pid == core.pid && live.start_ticks == core.start_ticks
+                }))
+        {
+            bail!("automatic update superseded");
+        }
         let mut new_meta = meta;
         new_meta.subscriptions[idx].updated_at = now_unix();
-        let is_active = new_meta.active.as_deref() == Some(&target.id);
-        let node_ov = NodeOverrides::load(&self.paths)?;
-        let plan = if is_active {
+        let snapshot = self.paths.snapshot(&target.id);
+        // Scheduled checks with identical content only advance the timestamp.
+        // Explicit manual updates can still regenerate and reload the runtime.
+        if scheduled_core.is_some() && snapshot_matches(&snapshot, &bytes) {
+            new_meta.save(&self.paths)?;
+            return Ok(new_meta.subscriptions[idx].clone());
+        }
+        let plan = if new_meta.active.as_deref() == Some(&target.id) {
+            let node_ov = NodeOverrides::load(&self.paths)?;
             Some(self.plan_runtime_with_bytes(
-                &cfg,
-                &ov,
+                &self.config()?,
+                &self.overrides()?,
                 &new_meta.subscriptions[idx],
                 &bytes,
                 node_ov.masks_for(&target.id),
@@ -1335,7 +1415,6 @@ impl Engine {
         } else {
             None
         };
-        let snapshot = self.paths.snapshot(&target.id);
         self.commit_change_locked(
             "subscription update",
             &[snapshot.clone(), self.paths.subscriptions_meta()],
@@ -1395,10 +1474,19 @@ impl Engine {
         new_name: Option<&str>,
         new_url: Option<&str>,
     ) -> Result<Subscription> {
-        let target = {
-            let meta = self.subscriptions()?;
-            meta.resolve(query)?.clone()
-        };
+        let meta = self.subscriptions()?;
+        self.edit_subscription_with_auto_update(meta.resolve(query)?, new_name, new_url, None)
+    }
+
+    /// Compare edited fields with the subscription that the caller originally read.
+    /// Schedule-only changes keep the snapshot, timestamp and running core intact.
+    pub fn edit_subscription_with_auto_update(
+        &self,
+        target: &Subscription,
+        new_name: Option<&str>,
+        new_url: Option<&str>,
+        auto_update: Option<AutoUpdate>,
+    ) -> Result<Subscription> {
         let name = match new_name {
             Some(n) => Some(validate_display_name("subscription", n)?),
             None => None,
@@ -1422,6 +1510,7 @@ impl Engine {
         let current = &meta.subscriptions[idx];
         if (url.is_some() && current.url != target.url)
             || (name.is_some() && current.name != target.name)
+            || (auto_update.is_some() && current.auto_update != target.auto_update)
         {
             bail!("subscription was edited concurrently; reload and try again");
         }
@@ -1430,6 +1519,13 @@ impl Engine {
                 bail!("a subscription named `{name}` already exists");
             }
             meta.subscriptions[idx].name = name;
+        }
+        if let Some(settings) = auto_update {
+            // The worker cannot read the new settings until we release the home lock.
+            if settings.enabled && self.live_core_state().is_some() {
+                self.launch_updater_locked()?;
+            }
+            meta.subscriptions[idx].auto_update = settings;
         }
         if let (Some(bytes), Some(url)) = (fetched, url) {
             let sub = &mut meta.subscriptions[idx];
@@ -1457,8 +1553,10 @@ impl Engine {
                     meta.save(&self.paths)
                 },
             )?;
-        } else if meta.subscriptions[idx].name != target.name {
-            // Display names appear in the summary only, never in mihomo YAML.
+        } else if meta.subscriptions[idx].name != target.name
+            || meta.subscriptions[idx].auto_update != target.auto_update
+        {
+            // Names and schedules only affect metadata.
             meta.save(&self.paths)?;
         }
         Ok(meta.subscriptions[idx].clone())
@@ -1602,7 +1700,10 @@ impl Engine {
             let cfg = self.config()?;
             let ov = self.overrides()?;
             let (base, _) = load_snapshot(&self.paths.snapshot(&sub.id))?;
-            Some(self.plan_runtime_with_masks(&cfg, &ov, &sub, &base, &masks)?)
+            Some(
+                self.plan_runtime_with_masks(&cfg, &ov, &sub, base, &masks)?
+                    .render()?,
+            )
         } else {
             None
         };

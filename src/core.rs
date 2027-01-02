@@ -1,6 +1,6 @@
 //! Core binary discovery, detached process spawning and process identity checks.
 
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::fs::{self, File};
 use std::io::{IsTerminal, Read, Seek, SeekFrom};
 use std::os::unix::ffi::OsStrExt;
@@ -518,31 +518,39 @@ fn format_pid(mut pid: i32, buf: &mut [u8; 24]) -> usize {
 /// Returns the PID of the running core. The caller must wait for the REST API
 /// and persist a [`CoreState`].
 pub fn spawn_detached(core: &Path, paths: &Paths, config: &Path) -> Result<i32> {
-    let core_c = CString::new(core.as_os_str().as_bytes())
-        .map_err(|_| anyhow!("core path contains a NUL byte"))?;
-    let arg_d = CString::new("-d").unwrap();
-    let arg_f = CString::new("-f").unwrap();
-    let home_c = CString::new(paths.home.as_os_str().as_bytes())
-        .map_err(|_| anyhow!("home path contains a NUL byte"))?;
-    let config_c = CString::new(config.as_os_str().as_bytes())
-        .map_err(|_| anyhow!("config path contains a NUL byte"))?;
+    spawn_detached_command(
+        core,
+        &[
+            "-d".as_ref(),
+            paths.home.as_os_str(),
+            "-f".as_ref(),
+            config.as_os_str(),
+        ],
+        paths,
+    )
+}
+
+/// Launch a background command without inheriting terminal or pipe handles.
+pub(crate) fn spawn_detached_command(
+    program: &Path,
+    args: &[&OsStr],
+    paths: &Paths,
+) -> Result<i32> {
+    let strings = std::iter::once(program.as_os_str())
+        .chain(args.iter().copied())
+        .map(|arg| CString::new(arg.as_bytes()))
+        .collect::<Result<Vec<_>, _>>()
+        .context("command argument contains a NUL byte")?;
+    let mut argv: Vec<_> = strings.iter().map(|arg| arg.as_ptr()).collect();
+    argv.push(std::ptr::null());
     let log_c = CString::new(paths.core_log().as_os_str().as_bytes())
         .map_err(|_| anyhow!("log path contains a NUL byte"))?;
     let devnull_c = CString::new("/dev/null").unwrap();
 
-    let mut argv: Vec<*const libc::c_char> = vec![
-        core_c.as_ptr(),
-        arg_d.as_ptr(),
-        home_c.as_ptr(),
-        arg_f.as_ptr(),
-        config_c.as_ptr(),
-        std::ptr::null(),
-    ];
-
     // SAFETY: pipe2 with a valid fd array.
     let mut fds = [0i32; 2];
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return Err(std::io::Error::last_os_error()).context("creating pipe for core launch");
+        return Err(std::io::Error::last_os_error()).context("creating launch pipe");
     }
     let (read_fd, write_fd) = (fds[0], fds[1]);
 
@@ -555,11 +563,11 @@ pub fn spawn_detached(core: &Path, paths: &Paths, config: &Path) -> Result<i32> 
             libc::close(read_fd);
             libc::close(write_fd);
         }
-        return Err(err).context("forking core launcher");
+        return Err(err).context("forking background launcher");
     }
 
     if first == 0 {
-        // First child forks the actual core process and exits. The grandchild
+        // First child forks the background process and exits. The grandchild
         // is not a process-group leader, so its own setsid() succeeds and it
         // becomes both session leader and process-group leader (pgid == pid).
         unsafe {
@@ -578,7 +586,7 @@ pub fn spawn_detached(core: &Path, paths: &Paths, config: &Path) -> Result<i32> 
                 libc::_exit(0);
             }
 
-            // Grandchild: new session + process group, then become the core.
+            // Grandchild: new session + process group, then run the command.
             if libc::setsid() < 0 {
                 write_fd_all(write_fd, b"ERR setsid failed\n");
                 libc::_exit(126);
@@ -604,8 +612,8 @@ pub fn spawn_detached(core: &Path, paths: &Paths, config: &Path) -> Result<i32> 
             if logfd > 2 {
                 libc::close(logfd);
             }
-            libc::execv(core_c.as_ptr(), argv.as_mut_ptr());
-            write_fd_all(write_fd, b"ERR cannot execute core binary\n");
+            libc::execv(argv[0], argv.as_ptr());
+            write_fd_all(write_fd, b"ERR cannot execute background command\n");
             libc::_exit(127);
         }
     }
@@ -650,7 +658,8 @@ pub fn spawn_detached(core: &Path, paths: &Paths, config: &Path) -> Result<i32> 
     let text = String::from_utf8_lossy(&message);
     if let Some(err_line) = text.lines().find(|l| l.starts_with("ERR ")) {
         bail!(
-            "failed to launch core: {}",
+            "failed to launch {}: {}",
+            program.display(),
             err_line.trim_start_matches("ERR ")
         );
     }
@@ -660,7 +669,7 @@ pub fn spawn_detached(core: &Path, paths: &Paths, config: &Path) -> Result<i32> 
             l.strip_prefix("PID ")
                 .and_then(|p| p.trim().parse::<i32>().ok())
         })
-        .ok_or_else(|| anyhow!("core launcher did not report a PID"))?;
+        .ok_or_else(|| anyhow!("background launcher did not report a PID"))?;
     Ok(pid)
 }
 

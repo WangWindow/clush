@@ -69,6 +69,7 @@ const HELP_ENTRIES: &[(&str, &str)] = &[
     ("r", "Refresh status and groups"),
     ("SUBSCRIPTIONS OVERLAY", ""),
     ("n / e / d", "Add / edit / delete subscription"),
+    ("A", "Edit auto-update for the selected subscription"),
     (
         "Enter, u, U",
         "Activate selected, update selected, update all",
@@ -133,6 +134,12 @@ fn draw_details(frame: &mut Frame, area: Rect, scroll: usize, app: &mut App) {
             lines.push(detail_line(
                 "Updated",
                 crate::util::format_time_short(sub.updated_at),
+                Style::default(),
+                inner_w,
+            ));
+            lines.push(detail_line(
+                "Auto-update",
+                sub.auto_update.to_string(),
                 Style::default(),
                 inner_w,
             ));
@@ -640,7 +647,7 @@ fn form_buttons_line(
 #[allow(clippy::vec_init_then_push)]
 fn draw_sub_form(frame: &mut Frame, area: Rect, form: &crate::tui::app::SubForm, app: &mut App) {
     let width = 80.min(area.width.saturating_sub(4));
-    let rect = popup_rect(area, width, 10);
+    let rect = popup_rect(area, width, 13);
     frame.render_widget(Clear, rect);
     let max_input = rect.width.saturating_sub(2) as usize;
     let inner = inner_rect(rect);
@@ -657,6 +664,18 @@ fn draw_sub_form(frame: &mut Frame, area: Rect, form: &crate::tui::app::SubForm,
         rect,
         Rect::new(inner_x, inner_y.saturating_add(3), inner.width, 2),
         HitAction::ModalFocus(1),
+    );
+    add_hit(
+        app,
+        rect,
+        Rect::new(inner_x, inner_y + 6, inner.width, 1),
+        HitAction::ToggleAutoUpdate,
+    );
+    add_hit(
+        app,
+        rect,
+        Rect::new(inner_x, inner_y + 7, inner.width, 2),
+        HitAction::ModalFocus(3),
     );
     let title = match form.mode {
         SubFormMode::Add => " ⊕ Add subscription ",
@@ -681,6 +700,33 @@ fn draw_sub_form(frame: &mut Frame, area: Rect, form: &crate::tui::app::SubForm,
     ));
     lines.push(input_line(&form.url, form.focus == 1, max_input));
     lines.push(Line::default());
+    let switch = if form.auto_enabled {
+        "[● ON ]"
+    } else {
+        "[○ OFF]"
+    };
+    lines.push(Line::from(vec![
+        Span::styled(
+            " Auto-update  ",
+            if form.focus == 2 { label() } else { muted() },
+        ),
+        Span::styled(
+            switch,
+            if form.focus == 2 {
+                button_primary_style()
+            } else if form.auto_enabled {
+                ok_style()
+            } else {
+                muted()
+            },
+        ),
+        Span::styled("  Space to toggle", muted()),
+    ]));
+    lines.push(field_label(
+        "Minutes (e.g. 360) or daily HH:MM (local)",
+        form.focus == 3,
+    ));
+    lines.push(input_line(&form.schedule, form.focus == 3, max_input));
     if let Some(err) = &form.error {
         lines.push(Line::from(vec![
             Span::raw(" "),
@@ -691,7 +737,7 @@ fn draw_sub_form(frame: &mut Frame, area: Rect, form: &crate::tui::app::SubForm,
         ]));
     } else {
         lines.push(Line::from(Span::styled(
-            " Downloads, converts and validates the subscription before saving.",
+            " Auto-update runs while the core is running.",
             muted(),
         )));
     }
@@ -701,7 +747,7 @@ fn draw_sub_form(frame: &mut Frame, area: Rect, form: &crate::tui::app::SubForm,
         app,
         rect,
         inner_x,
-        inner_y.saturating_add(7),
+        inner_y.saturating_add(10),
     ));
     let block = Block::default()
         .borders(Borders::ALL)

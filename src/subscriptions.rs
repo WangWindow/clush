@@ -1,12 +1,14 @@
 //! Subscription metadata, URL handling and Clash YAML snapshot inspection.
 
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 
+use crate::auto_update::AutoUpdate;
 use crate::config::{Paths, validate_http_url};
 use crate::util::{atomic_write_str, random_hex, validate_display_name};
 
@@ -23,6 +25,8 @@ pub struct Subscription {
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+    #[serde(default)]
+    pub auto_update: AutoUpdate,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -322,6 +326,24 @@ pub fn snapshot_info(value: &Value) -> Result<SnapshotInfo> {
     })
 }
 
+/// Compare in bounded chunks instead of keeping two full snapshots in memory.
+pub(crate) fn snapshot_matches(path: &Path, bytes: &[u8]) -> bool {
+    if !path
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.len() == bytes.len() as u64)
+    {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buffer = [0; 16 * 1024];
+    bytes.chunks(buffer.len()).all(|chunk| {
+        let part = &mut buffer[..chunk.len()];
+        file.read_exact(part).is_ok() && part == chunk
+    })
+}
+
 /// Parse a saved snapshot file.
 pub fn load_snapshot(path: &Path) -> Result<(Value, SnapshotInfo)> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
@@ -433,6 +455,7 @@ rules:
             url: "https://example.com/a".into(),
             created_at: 1,
             updated_at: 1,
+            auto_update: Default::default(),
         });
         assert_eq!(file.unique_name("Provider", None), "Provider-2");
         assert_eq!(file.unique_name("provider", Some("aaaa1111")), "provider");
@@ -445,6 +468,7 @@ rules:
             url: "https://example.com/b".into(),
             created_at: 1,
             updated_at: 1,
+            auto_update: Default::default(),
         });
         assert_eq!(file.resolve("b").unwrap().id, "bbbb2222");
         assert!(file.resolve("c").is_err());

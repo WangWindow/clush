@@ -917,3 +917,170 @@ fn converted_uri_subscriptions_work_with_real_core() {
     );
     env.engine.stop_core().unwrap();
 }
+
+#[test]
+fn auto_update_refreshes_only_due_subscriptions_and_reloads_the_active_one() {
+    use std::os::unix::fs::MetadataExt;
+    if !core_available() {
+        eprintln!("skipping: mihomo is not installed on PATH");
+        return;
+    }
+    let env = TestEnv::new();
+    let engine = &env.engine;
+    let changed = Arc::new(AtomicBool::new(false));
+    let update = changed.clone();
+    let editor = engine.clone();
+    let server = MockServer::start(move |request| {
+        if !update.load(Ordering::SeqCst) {
+            return MockResponse::text(sample_subscription(false));
+        }
+        match request.path_only() {
+            "/broken" => MockResponse::new(503, "provider-token"),
+            "/unchanged" => MockResponse::text(sample_subscription(false)),
+            "/cancel" => {
+                // The downloader must leave the lock available to other writers.
+                editor
+                    .edit_subscription_with_auto_update(
+                        editor.subscriptions().unwrap().resolve("cancel").unwrap(),
+                        None,
+                        None,
+                        Some(Default::default()),
+                    )
+                    .unwrap();
+                MockResponse::text(sample_subscription(true))
+            }
+            _ => MockResponse::text(sample_subscription(true)),
+        }
+    });
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_clush"))
+            .arg("--home")
+            .arg(&env.home)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    for name in [
+        "active",
+        "broken",
+        "cancel",
+        "disabled",
+        "recent",
+        "unchanged",
+        "daily",
+    ] {
+        engine
+            .add_subscription(Some(name), &server.url(&format!("/{name}")), false)
+            .unwrap();
+        if name == "daily" {
+            run(&["sub", "auto", "on", name, "--at", "00:00"]);
+        } else if name != "disabled" {
+            run(&["sub", "auto", "on", name, "--interval", "1"]);
+        }
+    }
+    let mut meta = engine.subscriptions().unwrap();
+    for sub in &mut meta.subscriptions {
+        if sub.name != "recent" {
+            sub.updated_at = 1;
+        }
+    }
+    meta.save(&engine.paths).unwrap();
+    let unchanged = engine
+        .paths
+        .snapshot(&meta.resolve("unchanged").unwrap().id);
+    let original = std::fs::File::open(&unchanged).unwrap();
+    changed.store(true, Ordering::SeqCst);
+    run(&["start"]);
+    let pid = engine.live_core_state().unwrap().pid;
+    run(&["start"]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while engine
+        .subscription_details("daily")
+        .unwrap()
+        .snapshot
+        .proxies
+        != 2
+    {
+        assert!(
+            Instant::now() < deadline,
+            "{}",
+            clush::core::log_tail_text(&engine.paths, 12)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(engine.live_core_state().unwrap().pid, pid);
+    assert!(
+        engine
+            .group("Proxy")
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|n| n.name == "extra-node")
+    );
+    for name in ["disabled", "recent", "cancel", "broken"] {
+        assert_eq!(
+            engine.subscription_details(name).unwrap().snapshot.proxies,
+            1
+        );
+    }
+    assert!(
+        !engine
+            .subscription_details("cancel")
+            .unwrap()
+            .subscription
+            .auto_update
+            .enabled
+    );
+    assert_eq!(
+        engine
+            .subscription_details("broken")
+            .unwrap()
+            .subscription
+            .updated_at,
+        1
+    );
+    assert_eq!(server.request_count("/broken"), 2);
+    assert_eq!(server.request_count("/active"), 2);
+    assert_eq!(server.request_count("/daily"), 2);
+    assert_eq!(server.request_count("/disabled"), 1);
+    assert_eq!(server.request_count("/recent"), 1);
+    assert_eq!(server.request_count("/unchanged"), 2);
+    assert_eq!(
+        unchanged.metadata().unwrap().ino(),
+        original.metadata().unwrap().ino()
+    );
+    assert!(
+        engine
+            .subscriptions()
+            .unwrap()
+            .resolve("unchanged")
+            .unwrap()
+            .updated_at
+            > 1
+    );
+    assert!(!clush::core::log_tail_text(&engine.paths, 30).contains("provider-token"));
+    // The next pass must see a new schedule even for an inactive subscription.
+    run(&["sub", "auto", "on", "disabled", "--interval", "1"]);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while engine
+        .subscription_details("disabled")
+        .unwrap()
+        .snapshot
+        .proxies
+        != 2
+    {
+        assert!(Instant::now() < deadline, "schedule change was missed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        server.request_count("/broken"),
+        2,
+        "retry must respect backoff"
+    );
+    run(&["stop"]);
+}

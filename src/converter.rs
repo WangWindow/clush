@@ -11,6 +11,7 @@
 //! selector group (all nodes + `DIRECT`) and a `MATCH,Proxy` rule. The rest of
 //! `clush` therefore only needs to understand one snapshot format.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -67,6 +68,11 @@ type Params = HashMap<String, String>;
 
 /// Detect the subscription format and convert it to Clash YAML when needed.
 pub fn normalize_subscription(bytes: &[u8]) -> Result<NormalizedSubscription> {
+    normalize_bytes(Cow::Borrowed(bytes))
+}
+
+/// Reuse the download buffer when the provider already returns Clash YAML.
+pub(crate) fn normalize_bytes(bytes: Cow<'_, [u8]>) -> Result<NormalizedSubscription> {
     if bytes.is_empty() {
         bail!("subscription response is empty");
     }
@@ -79,10 +85,10 @@ pub fn normalize_subscription(bytes: &[u8]) -> Result<NormalizedSubscription> {
     }
 
     // Already Clash/mihomo YAML: keep the original bytes untouched.
-    let clash_error = match parse_snapshot_bytes(bytes) {
+    let clash_error = match parse_snapshot_bytes(&bytes) {
         Ok((_, info)) => {
             return Ok(NormalizedSubscription {
-                yaml: bytes.to_vec(),
+                yaml: bytes.into_owned(),
                 format: SubscriptionFormat::Clash,
                 node_count: info.proxies,
             });
@@ -90,7 +96,7 @@ pub fn normalize_subscription(bytes: &[u8]) -> Result<NormalizedSubscription> {
         Err(e) => e,
     };
 
-    let text = match std::str::from_utf8(bytes) {
+    let text = match std::str::from_utf8(&bytes) {
         Ok(t) => t.strip_prefix('\u{feff}').unwrap_or(t),
         Err(_) => {
             bail!("unsupported subscription format: not UTF-8 text and not valid Clash/mihomo YAML")

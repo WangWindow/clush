@@ -12,6 +12,7 @@ use ratatui::layout::Rect;
 use ratatui::widgets::ListState;
 
 use crate::api::DelayOutcome;
+use crate::auto_update::AutoUpdate;
 use crate::config::{AppConfig, ProxyMode, SystemProxyBackend};
 use crate::engine::{Engine, GroupView, StatusInfo, TestOptions};
 use crate::geo::GeoTarget;
@@ -91,7 +92,7 @@ pub enum ConfirmAction {
 #[derive(Debug, Clone)]
 pub enum SubFormMode {
     Add,
-    Edit { id: String },
+    Edit { original: Subscription },
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +100,8 @@ pub struct SubForm {
     pub mode: SubFormMode,
     pub name: TextInput,
     pub url: TextInput,
+    pub auto_enabled: bool,
+    pub schedule: TextInput,
     pub focus: usize,
     pub error: Option<String>,
 }
@@ -186,12 +189,15 @@ pub enum HitAction {
     SubUpdate,
     SubUpdateAll,
     SubDelete,
+    ToggleAutoUpdate,
     ModalBody,
     ModalFocus(usize),
     ModalSubmit,
     ModalCancel,
     ModalConfirm,
 }
+
+const IDLE_REFRESH: Duration = Duration::from_secs(3);
 
 struct Snapshot {
     cfg: AppConfig,
@@ -381,14 +387,26 @@ impl App {
                 }
             }
         }
-        if now.duration_since(self.last_refresh) >= Duration::from_secs(1) && self.refresh.is_none()
-        {
+        if now.duration_since(self.last_refresh) >= IDLE_REFRESH && self.refresh.is_none() {
             self.request_refresh();
         }
         if let Some(t) = &self.toast
             && now >= t.until
         {
             self.toast = None;
+        }
+    }
+
+    /// Terminal input always wakes the loop immediately. Only active jobs need
+    /// the faster cadence for progress, animations and completion messages.
+    pub(super) fn poll_timeout(&self) -> Duration {
+        if self.busy.is_some() || self.refresh.is_some() || self.site_running.contains(&true) {
+            return Duration::from_millis(100);
+        }
+        let until_refresh = IDLE_REFRESH.saturating_sub(self.last_refresh.elapsed());
+        match &self.toast {
+            Some(toast) => until_refresh.min(toast.until.saturating_duration_since(Instant::now())),
+            None => until_refresh,
         }
     }
 
@@ -717,7 +735,7 @@ impl App {
                 }
             }
             HitAction::SubAdd => self.open_add_sub(),
-            HitAction::SubEdit => self.open_edit_sub(),
+            HitAction::SubEdit => self.open_edit_sub(0),
             HitAction::SubUse => self.action_use_selected_sub(),
             HitAction::SubUpdate => {
                 if let Some(sub) = self.current_sub() {
@@ -726,9 +744,15 @@ impl App {
             }
             HitAction::SubUpdateAll => self.action_update_all_subs(),
             HitAction::SubDelete => self.open_delete_sub_confirm(),
+            HitAction::ToggleAutoUpdate => {
+                if let Some(Modal::SubForm(form)) = &mut self.modal {
+                    form.focus = 2;
+                    form.auto_enabled = !form.auto_enabled;
+                }
+            }
             HitAction::ModalBody => {}
             HitAction::ModalFocus(index) => match &mut self.modal {
-                Some(Modal::SubForm(form)) => form.focus = index.min(1),
+                Some(Modal::SubForm(form)) => form.focus = index.min(3),
                 Some(Modal::TestForm(form)) => form.focus = index.min(1),
                 _ => {}
             },
@@ -756,10 +780,11 @@ impl App {
         };
         match modal {
             Modal::SubForm(form) => {
-                if form.focus == 0 {
-                    form.name.insert_str(text);
-                } else {
-                    form.url.insert_str(text);
+                match form.focus {
+                    0 => form.name.insert_str(text),
+                    1 => form.url.insert_str(text),
+                    3 => form.schedule.insert_str(text),
+                    _ => return,
                 }
                 form.error = None;
             }
@@ -858,7 +883,8 @@ impl App {
                 Some('g') => self.jump_sub(0, count),
                 Some('G') => self.jump_sub(count.saturating_sub(1), count),
                 Some('n') | Some('a') => self.open_add_sub(),
-                Some('e') => self.open_edit_sub(),
+                Some('e') => self.open_edit_sub(0),
+                Some('A') => self.open_edit_sub(2),
                 Some('d') => self.open_delete_sub_confirm(),
                 Some('u') => {
                     if let Some(sub) = self.current_sub() {
@@ -1050,21 +1076,27 @@ impl App {
             mode: SubFormMode::Add,
             name: TextInput::default(),
             url: TextInput::default(),
+            auto_enabled: false,
+            schedule: TextInput::new(&AutoUpdate::default().schedule.to_string()),
             focus: 0,
             error: None,
         }));
     }
 
-    fn open_edit_sub(&mut self) {
+    fn open_edit_sub(&mut self, focus: usize) {
         let Some(sub) = self.current_sub() else {
             self.toast(ToastLevel::Warn, "No subscription selected");
             return;
         };
         self.modal = Some(Modal::SubForm(SubForm {
-            mode: SubFormMode::Edit { id: sub.id.clone() },
+            mode: SubFormMode::Edit {
+                original: sub.clone(),
+            },
             name: TextInput::new(&sub.name),
             url: TextInput::new(&sub.url),
-            focus: 0,
+            auto_enabled: sub.auto_update.enabled,
+            schedule: TextInput::new(&sub.auto_update.schedule.to_string()),
+            focus,
             error: None,
         }));
     }
@@ -1144,18 +1176,24 @@ impl App {
             },
             Modal::SubForm(form) => match key.code {
                 KeyCode::Esc => outcome = Outcome::Close,
-                KeyCode::Tab | KeyCode::Down | KeyCode::BackTab | KeyCode::Up => {
-                    form.focus = (form.focus + 1) % 2;
+                KeyCode::Tab | KeyCode::Down => {
+                    form.focus = (form.focus + 1) % 4;
                     form.error = None;
                 }
+                KeyCode::BackTab | KeyCode::Up => {
+                    form.focus = (form.focus + 3) % 4;
+                    form.error = None;
+                }
+                KeyCode::Char(' ') if form.focus == 2 => form.auto_enabled = !form.auto_enabled,
                 KeyCode::Enter => outcome = Outcome::SubmitSub,
                 _ => {
-                    let input = if form.focus == 0 {
-                        &mut form.name
-                    } else {
-                        &mut form.url
+                    let input = match form.focus {
+                        0 => Some(&mut form.name),
+                        1 => Some(&mut form.url),
+                        3 => Some(&mut form.schedule),
+                        _ => None,
                     };
-                    if input.handle_key(key) {
+                    if input.is_some_and(|input| input.handle_key(key)) {
                         form.error = None;
                     }
                 }
@@ -1247,9 +1285,9 @@ impl App {
                 let Modal::SubForm(form) = &modal else { return };
                 let result = self.validate_sub_form(form);
                 match result {
-                    Ok((mode, name, url)) => {
+                    Ok((name, url, settings)) => {
                         self.modal = None;
-                        self.submit_sub_form(mode, name, url);
+                        self.submit_sub_form(form.mode.clone(), name, url, settings);
                     }
                     Err(msg) => {
                         if let Modal::SubForm(form) = &mut modal {
@@ -1330,7 +1368,7 @@ impl App {
     fn validate_sub_form(
         &self,
         form: &SubForm,
-    ) -> std::result::Result<(SubFormMode, Option<String>, String), String> {
+    ) -> std::result::Result<(Option<String>, String, AutoUpdate), String> {
         let name_raw = form.name.value().trim().to_string();
         let url_raw = form.url.value().trim().to_string();
         if url_raw.is_empty() {
@@ -1345,7 +1383,15 @@ impl App {
         } else {
             Some(validate_display_name("subscription", &name_raw).map_err(|e| e.to_string())?)
         };
-        Ok((form.mode.clone(), name, url))
+        let settings = AutoUpdate {
+            enabled: form.auto_enabled,
+            schedule: form
+                .schedule
+                .value()
+                .parse()
+                .map_err(|e: anyhow::Error| e.to_string())?,
+        };
+        Ok((name, url, settings))
     }
 
     fn execute_confirm(&mut self, action: ConfirmAction) {
@@ -1840,17 +1886,33 @@ impl App {
 
     // Subscription actions
 
-    fn submit_sub_form(&mut self, mode: SubFormMode, name: Option<String>, url: String) {
+    fn submit_sub_form(
+        &mut self,
+        mode: SubFormMode,
+        name: Option<String>,
+        url: String,
+        settings: AutoUpdate,
+    ) {
         match mode {
             SubFormMode::Add => {
                 self.spawn_job("Adding subscription", move |engine, _tx| {
-                    let sub = engine.add_subscription(name.as_deref(), &url, false)?;
+                    let sub = engine.add_subscription_with_auto_update(
+                        name.as_deref(),
+                        &url,
+                        false,
+                        settings,
+                    )?;
                     Ok(format!("Added subscription `{}` [{}]", sub.name, sub.id))
                 });
             }
-            SubFormMode::Edit { id } => {
+            SubFormMode::Edit { original } => {
                 self.spawn_job("Saving subscription", move |engine, _tx| {
-                    let sub = engine.edit_subscription(&id, name.as_deref(), Some(&url))?;
+                    let sub = engine.edit_subscription_with_auto_update(
+                        &original,
+                        name.as_deref().filter(|n| *n != original.name),
+                        (url != original.url).then_some(url.as_str()),
+                        (settings != original.auto_update).then_some(settings),
+                    )?;
                     Ok(format!("Saved subscription `{}`", sub.name))
                 });
             }
@@ -2087,6 +2149,7 @@ mod tests {
                 url: "https://example.com/sub.yaml".into(),
                 created_at: 0,
                 updated_at: 0,
+                auto_update: Default::default(),
             });
         app.on_key(key(KeyCode::Char('S')));
         app.on_key(key(KeyCode::Char('d')));

@@ -2,6 +2,8 @@
 
 `clush` 支持两种后台运行方式，任选一种，**不要将两者混用**。
 
+两种方式都支持[按订阅自动更新](../cli/sub.md#auto-update)。只要核心在运行，关闭 TUI 后仍会按计划更新。所有订阅都关闭自动更新时，后台只需运行原有的核心及其管理程序。
+
 ## 内置后台模式
 
 适合交互式服务器或临时使用，无需编写 systemd unit：
@@ -50,7 +52,7 @@ WantedBy=multi-user.target
 - `clush` 与 `mihomo` 都安装在 `/usr/local/bin/` 时无需额外路径配置；内核在其他位置时，将 `ExecStart` 改为 `/usr/local/bin/clush --core /path/to/mihomo start --foreground`。
 - 使用自己的普通用户运行服务，命令行与 TUI（`clush`）就能直接读写同一个 `~/.config/clush`；`User=` 对应的 `HOME` 不是预期目录时，用 `Environment=CLUSH_HOME=...` 明确指定。
 - 服务运行期间仍可在另一个终端使用 TUI/CLI 查看状态、切换节点与模式、更新订阅。
-- 前台模式下 `mihomo` 的日志由 systemd 收到 journald，而不是写入 `core.log`：使用 `journalctl -u clush -f` 查看；`clush logs` 此时可能没有新内容。
+- 前台模式下，使用 `journalctl -u clush -f` 查看 `mihomo` 日志。订阅自动更新记录仍写入 `core.log`，可用 `clush logs` 查看。
 
 启用并检查服务：
 

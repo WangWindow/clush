@@ -7,7 +7,7 @@
 ```text
 ~/.config/clush/
 ├── config.toml              应用配置（端口、TUN、System proxy、Geo 源等）
-├── subscriptions.toml       订阅列表、URL 与当前激活的订阅
+├── subscriptions.toml       订阅列表、URL、各订阅的自动更新设置与当前激活的订阅
 ├── subscriptions/<id>.yaml  每个订阅最近一次成功下载并转换后的快照
 ├── overrides.yaml           规则覆写模式与自定义规则
 ├── node-overrides.yaml      各订阅的节点屏蔽（mask）列表
@@ -17,7 +17,8 @@
 ├── Country.mmdb / ASN.mmdb  MMDB / ASN 数据库
 ├── cache.db                 mihomo 的节点选择与 fake-ip 缓存
 ├── core.state               后台核心运行状态（由 clush 维护）
-├── core.log                 后台核心日志
+├── .auto-update.lock        防止同一数据目录重复运行自动更新任务
+├── core.log                 后台核心日志和订阅自动更新记录
 ├── core.log.1               轮转后的旧日志
 ├── proxy.env / proxy.fish   生效的 System proxy 环境文件
 └── gsettings-proxy.backup   GNOME 代理原设置备份（仅 gsettings 后端使用）
@@ -45,7 +46,7 @@
 - base64 YAML 解码后保存；
 - 代理 URI 列表（明文或 base64）以及 SIP008 JSON 会转换为包含 `proxies`、`Proxy` 选择组和 `MATCH,Proxy` 规则的最小 Clash 配置。
 
-不会保留原始下载内容；需要刷新快照时运行 `clush sub update`。
+不会保留原始下载内容；可运行 `clush sub update` 手动刷新快照，或为每条订阅设置 [自动更新](../cli/sub.md#auto-update)。
 
 ## 修改失败时
 

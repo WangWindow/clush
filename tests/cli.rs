@@ -25,6 +25,10 @@ fn help_and_version() {
     let out = Command::new(bin()).arg("--help").output().unwrap();
     assert!(out.status.success());
     let help = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        help.split_once("Usage:").unwrap().0.trim(),
+        env!("CARGO_PKG_DESCRIPTION")
+    );
     for needle in [
         "tui",
         "start",
@@ -606,4 +610,76 @@ rules:
     let ov = clush::node_overrides::NodeOverrides::load(&paths).unwrap();
     assert!(ov.masks.is_empty());
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn auto_update_is_per_subscription_and_manual_update_all_preserves_settings() {
+    let home = temp_home("auto");
+    let source = home.join("nodes.txt");
+    let url = format!("file://{}", source.display());
+    std::fs::write(&source, "socks5://localhost:1080#before").unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(bin())
+            .arg("--home")
+            .arg(&home)
+            .arg("sub")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let run = |args: &[&str]| {
+        let output = invoke(args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let read = |args: &[&str]| serde_json::from_slice::<Value>(&run(args)).unwrap();
+    run(&["add", "--name", "A", &url]);
+    run(&["add", "--name", "B", &url, "--at", "03:05"]);
+    let before = read(&["list", "--json"]);
+    assert_eq!(before[0]["auto_update"]["enabled"], false);
+    assert_eq!(before[1]["auto_update"]["daily_at"], "03:05");
+    let b = read(&["auto", "off", "B", "--json"]);
+    assert_eq!(b["auto_update"]["enabled"], false);
+    assert_eq!(b["core_running"], false);
+    assert!(b.get("url").is_none());
+    assert_eq!(
+        read(&["auto", "on", "B", "--json"])["auto_update"],
+        before[1]["auto_update"]
+    );
+    run(&["auto", "on", "--interval", "45"]);
+    assert_eq!(
+        read(&["auto", "--json"])["auto_update"]["interval_minutes"],
+        45
+    );
+    run(&["auto", "off"]);
+    for args in [
+        &["auto", "on", "B", "--at", "24:01"][..],
+        &["auto", "on", "--interval", "0"],
+        &["auto", "on", "--interval", "1", "--at", "09:10"],
+        &["auto", "on", "--all"],
+        &["auto", "status", "--at", "09:10"],
+        &["auto", "off", "--interval", "45"],
+        &["auto", "on", "missing"],
+    ] {
+        assert!(!invoke(args).status.success(), "{args:?}");
+    }
+    run(&["rename", "B", "Second"]);
+    let settings = read(&["list", "--json"]);
+    assert_eq!(settings[0]["auto_update"]["enabled"], false);
+    assert_eq!(settings[0]["auto_update"]["interval_minutes"], 45);
+    assert_eq!(settings[1]["auto_update"], before[1]["auto_update"]);
+    assert_eq!(settings[1]["updated_at"], before[1]["updated_at"]);
+    std::fs::write(&source, "socks5://localhost:1080#after").unwrap();
+    run(&["update", "--all"]);
+    for (idx, name) in ["A", "Second"].iter().enumerate() {
+        let sub = read(&["show", name, "--json"]);
+        assert_eq!(sub["auto_update"], settings[idx]["auto_update"]);
+        let snapshot = std::fs::read_to_string(sub["snapshot_path"].as_str().unwrap()).unwrap();
+        assert!(snapshot.contains("after"));
+    }
+    std::fs::remove_dir_all(home).unwrap();
 }

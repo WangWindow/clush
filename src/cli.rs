@@ -2,6 +2,7 @@
 
 use std::io::Write;
 use std::net::TcpListener;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use serde_json::json;
 use unicode_width::UnicodeWidthStr;
 
 use crate::api::DelayOutcome;
+use crate::auto_update::{AutoUpdate, LocalTime, Schedule};
 use crate::config::{APP_VERSION, Paths, ProxyMode, default_home, split_host_port};
 use crate::core::{self, read_new_log_bytes};
 use crate::engine::{Engine, TestOptions};
@@ -24,14 +26,11 @@ use crate::util::{format_time, format_time_short, human_size};
 #[command(
     name = "clush",
     version,
-    about = "Proxy manager for the Linux terminal",
-    long_about = "Proxy manager for the Linux terminal. Manage mihomo subscriptions, rule overrides, \
-geo databases, nodes, delay tests, TUN mode and a system proxy. Run without a subcommand (or with \
-`tui`) to open the terminal interface.\n\nStatus, doctor, core, sub list/show, node list, rules list, geo status, test, \
-mode, tun and system-proxy accept `--json`; JSON goes to stdout and warnings/errors go to stderr.",
+    about,
     after_help = "EXAMPLES:\n  \
 clush                                      Open the TUI\n  \
 clush sub add --name Main <URL> --use      Add, validate and activate a subscription\n  \
+clush sub auto on --at 03:00               Refresh the active subscription daily\n  \
 clush geo update geoip                     Update GeoIP.dat (or: geo update all)\n  \
 clush start                                Start mihomo in the background\n  \
 clush node use -g Proxy DIRECT             Select a node (or: -g Proxy --index 2)\n  \
@@ -68,6 +67,8 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    #[command(hide = true)]
+    AutoUpdateWorker,
     /// Open the interactive terminal UI (same as running without a command)
     Tui,
     /// Start the proxy core in the background (idempotent)
@@ -196,6 +197,24 @@ pub enum CoreCommand {
     },
 }
 
+#[derive(Args, Debug)]
+pub struct ScheduleArgs {
+    /// Automatically update every N minutes since the last success (minimum 1)
+    #[arg(long, value_name = "MINUTES", conflicts_with = "at")]
+    interval: Option<NonZeroU32>,
+    /// Automatically update daily at this local time (24-hour format)
+    #[arg(long, value_name = "HH:MM")]
+    at: Option<LocalTime>,
+}
+
+impl ScheduleArgs {
+    fn schedule(&self) -> Option<Schedule> {
+        self.interval
+            .map(Schedule::IntervalMinutes)
+            .or_else(|| self.at.map(Schedule::DailyAt))
+    }
+}
+
 #[derive(Subcommand, Debug)]
 pub enum SubCommand {
     /// List subscriptions
@@ -216,6 +235,8 @@ pub enum SubCommand {
         /// Make it the active subscription immediately
         #[arg(long = "use", visible_alias = "use-now")]
         use_now: bool,
+        #[command(flatten)]
+        schedule: ScheduleArgs,
     },
     /// Remove a subscription
     Remove {
@@ -246,6 +267,20 @@ pub enum SubCommand {
         /// Update every subscription
         #[arg(long)]
         all: bool,
+    },
+    /// Schedule updates while the core runs (default: off, every 360 minutes)
+    #[command(visible_alias = "auto-update")]
+    Auto {
+        /// Show status, enable or disable without losing the saved schedule
+        #[arg(value_enum)]
+        action: Option<ToggleAction>,
+        /// Subscription id, unique id prefix or name (default: active)
+        target: Option<String>,
+        #[command(flatten)]
+        schedule: ScheduleArgs,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Show details of a subscription snapshot
     Show {
@@ -410,22 +445,23 @@ pub enum ToggleAction {
 
 pub fn run(cli: Cli) -> Result<std::process::ExitCode> {
     let home = cli.home.unwrap_or_else(default_home);
+    let engine = Engine::new(home, cli.core)?.with_auto_update_worker("/proc/self/exe");
     match cli.command.unwrap_or(Commands::Tui) {
         Commands::Tui => {
-            let engine = Engine::new(home, cli.core)?;
             crate::tui::run(engine)?;
             Ok(std::process::ExitCode::SUCCESS)
         }
-        command => {
-            let engine = Engine::new(home, cli.core)?;
-            dispatch(&engine, command)
-        }
+        command => dispatch(&engine, command),
     }
 }
 
 fn dispatch(engine: &Engine, command: Commands) -> Result<std::process::ExitCode> {
     match command {
         Commands::Tui => unreachable!("handled by run"),
+        Commands::AutoUpdateWorker => {
+            crate::auto_update::run(engine)?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
         Commands::Start(args) => cmd_start(engine, args),
         Commands::Stop => cmd_stop(engine),
         Commands::Restart(args) => cmd_restart(engine, args),
@@ -737,6 +773,7 @@ fn cmd_sub(engine: &Engine, cmd: SubCommand) -> Result<std::process::ExitCode> {
                             "active": meta.active.as_deref() == Some(&s.id),
                             "created_at": s.created_at,
                             "updated_at": s.updated_at,
+                            "auto_update": s.auto_update,
                         })
                     })
                     .collect();
@@ -761,13 +798,31 @@ fn cmd_sub(engine: &Engine, cmd: SubCommand) -> Result<std::process::ExitCode> {
                         s.name.clone(),
                         s.url.clone(),
                         format_time_short(s.updated_at),
+                        s.auto_update.to_string(),
                     ]
                 })
                 .collect();
-            print_table(&["", "ID", "NAME", "URL", "UPDATED"], &rows);
+            print_table(&["", "ID", "NAME", "URL", "UPDATED", "AUTO"], &rows);
         }
-        SubCommand::Add { name, url, use_now } => {
-            let sub = engine.add_subscription(name.as_deref(), &url, use_now)?;
+        SubCommand::Add {
+            name,
+            url,
+            use_now,
+            schedule,
+        } => {
+            let auto_update = schedule
+                .schedule()
+                .map(|schedule| AutoUpdate {
+                    enabled: true,
+                    schedule,
+                })
+                .unwrap_or_default();
+            let sub = engine.add_subscription_with_auto_update(
+                name.as_deref(),
+                &url,
+                use_now,
+                auto_update,
+            )?;
             let meta = engine.subscriptions()?;
             let active = meta.active.as_deref() == Some(&sub.id);
             println!("Added subscription `{}` [{}].", sub.name, sub.id);
@@ -871,6 +926,70 @@ fn cmd_sub(engine: &Engine, cmd: SubCommand) -> Result<std::process::ExitCode> {
                 bail!("{failed} subscription update(s) failed");
             }
         }
+        SubCommand::Auto {
+            action,
+            target,
+            schedule,
+            json,
+        } => {
+            let meta = engine.subscriptions()?;
+            let current = match target {
+                Some(query) => meta.resolve(&query)?,
+                None => meta
+                    .active()
+                    .ok_or_else(|| anyhow!("no active subscription; specify a target"))?,
+            };
+            let schedule = schedule.schedule();
+            let sub = match action.unwrap_or(ToggleAction::Status) {
+                ToggleAction::Status if schedule.is_some() => {
+                    bail!("use 'sub auto on' to set a schedule")
+                }
+                ToggleAction::Status => current.clone(),
+                ToggleAction::Off if schedule.is_some() => {
+                    bail!("'sub auto off' preserves the saved schedule")
+                }
+                action => {
+                    let settings = AutoUpdate {
+                        enabled: action == ToggleAction::On,
+                        schedule: schedule.unwrap_or(current.auto_update.schedule),
+                    };
+                    engine.edit_subscription_with_auto_update(
+                        current,
+                        None,
+                        None,
+                        Some(settings),
+                    )?
+                }
+            };
+            let running = engine.live_core_state().is_some();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "id": sub.id,
+                        "name": sub.name,
+                        "auto_update": sub.auto_update,
+                        "core_running": running,
+                    }))?
+                );
+            } else {
+                let settings = sub.auto_update;
+                let state = if settings.enabled { "on" } else { "off" };
+                let schedule = match settings.schedule {
+                    Schedule::IntervalMinutes(m) => format!("every {m} min"),
+                    Schedule::DailyAt(t) => format!("daily at {t} local time"),
+                };
+                let paused = if settings.enabled && !running {
+                    " (waiting for core)"
+                } else {
+                    ""
+                };
+                println!(
+                    "{} [{}]  auto-update {state}, {schedule}{paused}",
+                    sub.name, sub.id
+                );
+            }
+        }
         SubCommand::Show { target, json } => {
             let details = engine.subscription_details(&target)?;
             let sub = &details.subscription;
@@ -884,6 +1003,7 @@ fn cmd_sub(engine: &Engine, cmd: SubCommand) -> Result<std::process::ExitCode> {
                         "active": details.active,
                         "created_at": sub.created_at,
                         "updated_at": sub.updated_at,
+                        "auto_update": sub.auto_update,
                         "snapshot_path": engine.paths.snapshot(&sub.id),
                         "snapshot": details.snapshot,
                     }))?
@@ -896,6 +1016,7 @@ fn cmd_sub(engine: &Engine, cmd: SubCommand) -> Result<std::process::ExitCode> {
             println!("Active     {}", if details.active { "yes" } else { "no" });
             println!("Created    {}", format_time(sub.created_at));
             println!("Updated    {}", format_time(sub.updated_at));
+            println!("Auto       {}", sub.auto_update);
             println!("Snapshot   {}", engine.paths.snapshot(&sub.id).display());
             println!(
                 "Contents   {} proxies, {} groups, {} providers, {} rules",
@@ -1981,7 +2102,9 @@ mod tests {
         ])
         .unwrap();
         match cli.command {
-            Some(Commands::Sub(SubCommand::Add { name, url, use_now })) => {
+            Some(Commands::Sub(SubCommand::Add {
+                name, url, use_now, ..
+            })) => {
                 assert_eq!(name.as_deref(), Some("Main"));
                 assert_eq!(url, "https://example.com/sub.yaml");
                 assert!(use_now);

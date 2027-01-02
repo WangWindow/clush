@@ -20,7 +20,7 @@
 
 | 子命令 | 可见别名 | 用途 |
 | --- | --- | --- |
-| `sub` | `subscription`、`subscriptions`、`subs`；`add` 的别名为 `import` | 订阅管理 |
+| `sub` | `subscription`、`subscriptions`、`subs`；`add` 的别名为 `import`，`auto` 的别名为 `auto-update` | 订阅管理 |
 | `node` | `nodes` | 分组与节点切换 |
 | `rules` | `rule`、`overrides` | 规则覆写 |
 | `geo` | `geodata` | Geo 数据库更新与状态 |
@@ -36,7 +36,7 @@
   ```text
   status, doctor, mode,
   core path|version|validate,
-  sub list|show, node list|mask|unmask|masked, rules list, test, geo status,
+  sub list|show|auto, node list|mask|unmask|masked, rules list, test, geo status,
   tun, system-proxy
   ```
 

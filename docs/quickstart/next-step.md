@@ -5,6 +5,7 @@
 | 需求 | 推荐阅读 |
 | --- | --- |
 | 查看每个命令的参数与 JSON 输出 | [命令行总览](../cli/index.md) |
+| 为某条订阅设置更新间隔或每日更新时间 | [订阅自动更新](../cli/sub.md#auto-update) |
 | 规则覆写、订阅转换格式、节点切换细节 | [订阅/节点/规则/Geo](../cli/sub.md) |
 | 用键盘/鼠标操作 TUI、了解响应式布局 | [TUI 总览](../tui/index.md) · [快捷键](../tui/shortcuts.md) |
 | 后台运行、systemd 服务与 TUN 提权 | [后台运行与 systemd](background.md) |

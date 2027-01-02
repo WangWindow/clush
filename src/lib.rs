@@ -5,6 +5,7 @@
 //! mihomo child process, and (optionally) GNOME proxy settings.
 
 pub mod api;
+pub mod auto_update;
 pub mod cli;
 pub mod config;
 pub mod converter;

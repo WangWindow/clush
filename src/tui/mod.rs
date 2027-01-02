@@ -8,7 +8,6 @@ pub use app::{App, Modal};
 pub use ui::draw;
 
 use std::io::{self, Write};
-use std::time::Duration;
 
 use anyhow::Result;
 use ratatui::DefaultTerminal;
@@ -87,7 +86,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
         }
         // Handle one terminal event per iteration so hit regions are rebuilt
         // after state changes before another mouse click can be processed.
-        if event::poll(Duration::from_millis(100))? {
+        if event::poll(app.poll_timeout())? {
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => app.on_key(key),
                 Event::Paste(text) => app.on_paste(&text),

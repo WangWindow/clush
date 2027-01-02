@@ -5,7 +5,7 @@
 [GitHub 仓库](https://github.com/WangWindow/clush) · [Releases](https://github.com/WangWindow/clush/releases) · [在线文档](https://modestwang.cn/clush/)
 
 <div class="hero-badges" markdown>
-![版本](https://img.shields.io/badge/version-0.1.0-0891b2)
+![版本](https://img.shields.io/badge/version-0.1.1-0891b2)
 ![内核](https://img.shields.io/badge/kernel-mihomo-0e7490)
 ![链接](https://img.shields.io/badge/link-static%20musl-155e75)
 </div>

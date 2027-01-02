@@ -2,7 +2,7 @@
 
 ## 订阅管理 `sub`
 
-### `sub add [--name NAME] [--use] <URL>`
+### `sub add [--name NAME] [--use] [--interval MINUTES | --at HH:MM] <URL>`
 
 添加订阅，立即下载、识别格式、校验并写入快照。
 
@@ -12,6 +12,8 @@
 | `-n, --name <NAME>` | 显示名称；省略时从主机名或文件名派生唯一名称 |
 | `--use` | 立即设为当前订阅（兼容别名 `--use-now`） |
 
+可以在添加时指定 `--interval` 或 `--at`，直接为这条订阅开启自动更新。
+
 首个订阅自动设为当前订阅；核心正在运行时自动加载新配置，失败则恢复原配置。
 
 ```bash
@@ -19,6 +21,34 @@ clush sub add --name Main "https://example.com/sub?token=..." --use
 clush sub add "https://example.com/sub2"
 clush sub import "file:///etc/clush/test.yaml" --name Test
 ```
+
+### 自动更新 { #auto-update }
+
+每条订阅都有独立的开关和时间，默认关闭。升级后，已有订阅也保持关闭。省略订阅名或 ID 时，命令只作用于当前激活的订阅。
+
+```bash
+clush sub auto on Main --interval 120   # Main 每 120 分钟更新
+clush sub auto on Test --at 03:30       # Test 每天本地时间 03:30 更新
+clush sub auto status Main              # 查看开关、时间和是否在等待核心启动
+clush sub auto off Main                 # 关闭，保留时间设置
+clush sub auto on Main                  # 恢复之前的设置
+clush sub update --all                  # 立即更新全部订阅，包括未开启自动更新的订阅
+```
+
+也可以在 [TUI 订阅管理面板](../tui/pages.md#subscriptions_1) 里选中订阅，按 `A` 设置。按 `U` 或点击 `[↻ All]` 可以手动更新全部订阅，保留各自的开关和时间设置。
+
+```text
+clush sub auto [on|off|status] [TARGET] [--interval MINUTES | --at HH:MM] [--json]
+```
+
+- `on` 时可选择一种时间。首次开启时若未指定，默认为每 360 分钟。只运行 `clush sub auto` 可查看当前订阅的设置。
+- `--interval` 接受正整数分钟，从上次成功更新算起。手动更新成功后重新计时。
+- `--at` 使用系统本地时间，范围为 `00:00` 到 `23:59`。如果今天的指定时刻已过，且上次成功更新早于该时刻，后台任务会补更一次。例如设置为 `03:30`，早上 8 点启动核心时会补更。如果已在早上 7 点手动更新成功，当天就不会再自动更新。
+- 核心运行且至少有一条订阅开启自动更新时，所有订阅共用一个后台进程。它按列表顺序更新到期的订阅，每轮完成后等待 5 秒再检查。停止核心或关闭最后一条自动更新后，进程会在本轮结束后的下一次检查时退出。
+- 退出 TUI 或断开 SSH 后仍会自动更新。下次启动核心时会检查到期的订阅。内置后台模式和 `start --foreground` 均支持。
+- 自动更新时，如果内容没变，只记录成功时间。如果内容有变化，则替换对应快照，只有当前订阅变更时才热重载核心。失败时保留旧快照，继续处理其他订阅，5 分钟后再检查失败项。用 `clush logs` 查看记录。
+
+`sub list` 的 `AUTO` 列中，`off` 表示关闭，`120m` 表示每 120 分钟，`03:30` 表示每天 03:30。`sub auto`、`sub list` 和 `sub show` 的 JSON 输出都包含 `auto_update`，其中有 `enabled` 和 `interval_minutes` 或 `daily_at`。
 
 ### 其他子命令
 

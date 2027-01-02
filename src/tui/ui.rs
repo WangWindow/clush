@@ -339,7 +339,7 @@ fn hints_for(app: &App, width: u16) -> String {
             }
             Modal::Confirm { .. } => " y/Enter confirm · n/Esc cancel · ←/→ switch".to_string(),
             Modal::SubForm(_) => {
-                " Tab next field · Enter save · Esc cancel · Ctrl-U clear".to_string()
+                " Tab next · Space toggle · Ctrl-U clear · Enter save · Esc cancel".to_string()
             }
             Modal::TestForm(_) => " Tab next field · Enter run · Esc cancel".to_string(),
             Modal::NodeEditor(_) => {
@@ -349,9 +349,9 @@ fn hints_for(app: &App, width: u16) -> String {
     }
     if app.subs_overlay {
         return if width >= 92 {
-            " n add · e edit · d delete · Enter use · u update · U all · j/k move · Esc/q close"
+            " n add · e edit · A auto · d delete · Enter use · u update · U all · j/k move · Esc close"
         } else {
-            " n add e edit d del Enter use u upd Esc close"
+            " n add e edit A auto d del Enter use u update U all Esc close"
         }
         .to_string();
     }
@@ -624,6 +624,78 @@ mod tests {
     }
 
     #[test]
+    fn auto_update_form_edits_only_the_selected_subscription() {
+        let (home, mut app) = test_app();
+        let source = home.join("nodes.txt");
+        std::fs::write(&source, "socks5://localhost:1080#test").unwrap();
+        for name in ["Main", "Other"] {
+            app.engine
+                .add_subscription(Some(name), &format!("file://{}", source.display()), false)
+                .unwrap();
+        }
+        app.refresh_snapshot().unwrap();
+        // Changing a schedule must not require a working download.
+        std::fs::remove_file(source).unwrap();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let mut terminal = Terminal::new(TestBackend::new(64, 16)).unwrap();
+        app.on_key(key(KeyCode::Char('S')));
+        app.on_key(key(KeyCode::Down));
+        app.on_key(key(KeyCode::Char('A')));
+        app.on_key(key(KeyCode::Char(' ')));
+        app.on_key(key(KeyCode::Tab));
+        let clear = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        app.on_key(clear);
+        app.on_paste("25:00");
+        app.on_key(key(KeyCode::Enter));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let form = screen(&terminal);
+        assert!(form.contains("Auto-update") && form.contains("[● ON ]"));
+        assert!(form.contains("expected a local time"));
+        assert!(
+            !app.engine
+                .subscriptions()
+                .unwrap()
+                .resolve("Other")
+                .unwrap()
+                .auto_update
+                .enabled
+        );
+        app.on_key(clear);
+        app.on_paste("03:15");
+        click_action(&mut app, HitAction::ModalSubmit);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.current_sub().unwrap().auto_update.enabled {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.pump_events();
+            app.on_tick();
+        }
+        let mut app = App::new(app.engine.clone()).unwrap();
+        assert!(!app.subs.active().unwrap().auto_update.enabled);
+        app.on_key(key(KeyCode::Char('S')));
+        app.on_key(key(KeyCode::Down));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert!(screen(&terminal).contains("Auto 03:15"));
+        assert!(has_action(&app, HitAction::SubUpdateAll));
+        click_action(&mut app, HitAction::SubEdit);
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        click_action(&mut app, HitAction::ToggleAutoUpdate);
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert!(screen(&terminal).contains("[○ OFF]"));
+        click_action(&mut app, HitAction::ModalCancel);
+        assert!(
+            app.engine
+                .subscriptions()
+                .unwrap()
+                .resolve("Other")
+                .unwrap()
+                .auto_update
+                .enabled
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn renders_main_dashboard_and_overlays() {
         let (home, mut app) = test_app();
         // A sample group so the inline Nodes panel renders rows.
@@ -769,6 +841,7 @@ mod tests {
                 url: "https://example.com/sub.yaml".into(),
                 created_at: 0,
                 updated_at: 0,
+                auto_update: Default::default(),
             });
         app.subs.active = Some("abc123".into());
         app.groups = vec![GroupView {
@@ -992,6 +1065,8 @@ mod tests {
             mode: SubFormMode::Add,
             name: TextInput::default(),
             url: TextInput::default(),
+            auto_enabled: false,
+            schedule: TextInput::new("360"),
             focus: 0,
             error: None,
         }));
